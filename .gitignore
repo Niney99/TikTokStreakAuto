@@ -2,6 +2,7 @@ node_modules/
 
 # NEVER commit your live TikTok session or debug dumps — they contain your login.
 auth/state.json
+auth/state*.json
 auth/debug-*
 *.png
 *.html

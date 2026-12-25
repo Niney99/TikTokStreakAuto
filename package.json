@@ -13,7 +13,8 @@
     "detect": "node src/sendStreaks.js --dry-run",
     "detect:debug": "node src/sendStreaks.js --dry-run --debug",
     "dry": "node src/sendStreaks.js --dry-run",
-    "probe": "node src/probe.js"
+    "probe": "node src/probe.js",
+    "slim": "node scripts/trimState.mjs"
   },
   "dependencies": {
     "playwright": "^1.49.0"
