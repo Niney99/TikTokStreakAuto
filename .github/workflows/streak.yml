@@ -1,0 +1,71 @@
+name: Daily TikTok Streaks
+
+# Runs in GitHub's cloud — your PC can be off. Once a day, random 8–11 Israel time.
+on:
+  schedule:
+    # 05:00 UTC = 07:00 (winter) / 08:00 (summer) in Asia/Jerusalem — i.e. at or
+    # before the window starts in both DST states. waitWindow.mjs then sleeps to
+    # a random point inside 08:00–11:00 local, so the real fire time varies daily.
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+    inputs:
+      skip_wait:
+        description: 'Run now without waiting for the 8–11 window'
+        type: boolean
+        default: true
+
+concurrency:
+  group: tiktok-streaks
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300 # allows the longest in-window wait (~4h) plus the run
+    env:
+      TZ: Asia/Jerusalem
+      WINDOW_TZ: Asia/Jerusalem
+      WINDOW_START: '8'
+      WINDOW_END: '11'
+      # schedule → wait; manual dispatch → honour the checkbox (defaults to run now)
+      SKIP_WAIT: ${{ github.event.inputs.skip_wait || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Restore bottled TikTok session
+        env:
+          STATE_JSON: ${{ secrets.TIKTOK_STATE_JSON }}
+        run: |
+          if [ -z "$STATE_JSON" ]; then
+            echo "::error::Missing TIKTOK_STATE_JSON secret. Run 'npm run login' locally and paste auth/state.json into the secret."
+            exit 1
+          fi
+          mkdir -p auth
+          printf '%s' "$STATE_JSON" > auth/state.json
+          node -e "JSON.parse(require('fs').readFileSync('auth/state.json','utf8')); console.log('session json ok')"
+
+      - name: Wait for the random 8–11 window
+        run: node scripts/waitWindow.mjs
+
+      - name: Send streaks
+        run: npm run send
+
+      - name: Save debug artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiktok-debug
+          path: auth/debug-*
+          if-no-files-found: ignore
+          retention-days: 5
