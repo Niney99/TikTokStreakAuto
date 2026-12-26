@@ -6,6 +6,8 @@
 // Actions robot can be configured through repo secrets/variables without
 // touching code. Local runs fall back to the defaults below.
 
+import { readFileSync } from 'node:fs';
+
 /**
  * @typedef {Object} StreakTarget
  * @property {string} handle   TikTok @username of the person you share a streak with (no leading @ needed).
@@ -76,30 +78,33 @@ export const STREAK_MODE = (process.env.STREAK_MODE?.trim() || 'auto').toLowerCa
 /** Skip conversations whose streak is already lost (default true). Set STREAK_SKIP_LOST=false to also hit them. */
 export const SKIP_LOST = process.env.STREAK_SKIP_LOST !== 'false';
 
-/**
- * Your streak friends, by the exact DISPLAY NAME shown in your TikTok chat list.
- * Run `npm run names` to print every chat name, then paste the ones you want here
- * (or set STREAK_NAMES as a JSON array for the cloud).
- *
- *   STREAK_NAMES='["Ericson","sahar","Adam"]'
- *
- * @type {string[]}
- */
-const DEFAULT_NAMES = [];
+// Your streak friends live OFF the repo for privacy (the repo is public):
+//   • cloud: STREAK_NAMES secret — a JSON array, e.g. ["sahar","Lior"]
+//   • local: a gitignored file, default auth/names.json (same JSON array)
+// Never hardcoded here, never committed, masked in cloud logs.
+const NAMES_FILE = process.env.STREAK_NAMES_FILE?.trim() || 'auth/names.json';
+
+function parseNames(text, source) {
+  let arr;
+  try {
+    arr = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${source} must be a JSON array of names: ${err.message}`);
+  }
+  if (!Array.isArray(arr)) throw new Error(`${source} must be a JSON array of names.`);
+  return arr.map(String).map((s) => s.trim()).filter(Boolean);
+}
 
 /** @returns {string[]} */
 export function getNames() {
   const raw = process.env.STREAK_NAMES?.trim();
-  let arr = DEFAULT_NAMES;
-  if (raw) {
-    try {
-      arr = JSON.parse(raw);
-    } catch (err) {
-      throw new Error(`STREAK_NAMES must be a JSON array of names: ${err.message}`);
-    }
+  if (raw) return parseNames(raw, 'STREAK_NAMES');
+  try {
+    return parseNames(readFileSync(NAMES_FILE, 'utf8'), NAMES_FILE);
+  } catch (err) {
+    if (err.code === 'ENOENT') return []; // no names configured yet
+    throw err;
   }
-  if (!Array.isArray(arr)) throw new Error('STREAK_NAMES must be a JSON array of names.');
-  return arr.map(String).map((s) => s.trim()).filter(Boolean);
 }
 
 /** Where the bottled login session lives. Overridable for CI. */

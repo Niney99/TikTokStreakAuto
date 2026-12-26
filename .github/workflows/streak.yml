@@ -27,6 +27,8 @@ jobs:
       WINDOW_TZ: Asia/Jerusalem
       WINDOW_START: '8'
       WINDOW_END: '11'
+      # Streak friends, kept private as a secret (never printed — names are masked in logs).
+      STREAK_NAMES: ${{ secrets.STREAK_NAMES }}
       # schedule → wait; manual dispatch → honour the checkbox (defaults to run now)
       SKIP_WAIT: ${{ github.event.inputs.skip_wait || 'false' }}
     steps:

@@ -27,6 +27,16 @@ const DRY_RUN = flags.has('--dry-run');
 const DEBUG = flags.has('--debug');
 const NAMES_ONLY = flags.has('--names');
 
+// In the public-repo cloud, logs are world-readable — never print real chat
+// names there. Locally (not CI) show them so you can verify.
+const IN_CI = !!process.env.GITHUB_ACTIONS;
+function show(name) {
+  if (!IN_CI) return name;
+  const chars = [...String(name)];
+  if (chars.length <= 2) return '•'.repeat(chars.length);
+  return chars[0] + '*'.repeat(Math.min(chars.length - 1, 6));
+}
+
 async function main() {
   // Default to name mode as soon as any streak friends are configured; otherwise
   // fall back to auto streak-text detection. STREAK_MODE can force either.
@@ -63,31 +73,46 @@ async function runNames(session) {
   console.log(`   ${all.length} conversation(s):`);
   for (const c of all) {
     const tag = c.hasStreak ? `  [streak: ${c.status}]` : '';
-    console.log(`   • ${c.name}${tag}`);
+    console.log(`   • ${show(c.name)}${tag}`);
   }
-  console.log('\n🥔 copy the names of your streak friends into STREAK_NAMES (config.js or env).');
+  console.log('\n🥔 put your streak friends in auth/names.json (local) or the STREAK_NAMES secret (cloud).');
 }
 
 /** Name mode: send 🔥 to the configured display names. The reliable path. */
 async function runList(session) {
   const names = getNames();
   if (names.length === 0) {
-    console.log('   no names configured. Run `npm run names` to list your chats, then set STREAK_NAMES.');
+    console.log('   no names configured. Run `npm run names`, then put them in auth/names.json or STREAK_NAMES.');
     return;
   }
-  console.log(`   targets (${names.length}): ${names.join(', ')}\n`);
+  console.log(`   targets: ${names.length} name(s)\n`);
 
-  const { sent, failed, notFound } = await sendToNames(session.page, names, DEFAULT_MESSAGE, {
-    debug: DEBUG,
-    dryRun: DRY_RUN,
-  });
+  const { sent, failed, notFound, skippedLost } = await sendToNames(
+    session.page,
+    names,
+    DEFAULT_MESSAGE,
+    {
+      debug: DEBUG,
+      dryRun: DRY_RUN,
+      skipLost: SKIP_LOST,
+      onEvent: (e) => {
+        const verb = {
+          sent: `sent "${DEFAULT_MESSAGE}"`,
+          'would-send': `would send "${DEFAULT_MESSAGE}"`,
+          'skip-lost': 'skipped (streak already lost)',
+          'not-found': 'NOT FOUND in chat list',
+          failed: `FAILED: ${e.error}`,
+        }[e.kind];
+        console.log(`   • ${show(e.name)} → ${verb}`);
+      },
+    },
+  );
 
-  console.log(`\n🥔 done — ${sent.length} ${DRY_RUN ? 'would send' : 'sent'}, ${failed.length} failed, ${notFound.length} not found`);
-  if (notFound.length) console.log(`   not found: ${notFound.join(', ')} (check spelling vs \`npm run names\`)`);
-  if (failed.length) {
-    console.log(`   failures: ${failed.map((f) => f.label).join(', ')}`);
-    process.exitCode = 1;
-  }
+  console.log(
+    `\n🥔 done — ${sent.length} ${DRY_RUN ? 'would send' : 'sent'}, ` +
+      `${skippedLost.length} lost-skipped, ${failed.length} failed, ${notFound.length} not found`,
+  );
+  if (failed.length) process.exitCode = 1;
 }
 
 /** Auto-detect every streak and fire the emoji at each. */

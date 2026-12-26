@@ -245,12 +245,18 @@ export async function collectStreaks(page, opts) {
  * @param {string} message
  * @param {{debug?: boolean, dryRun?: boolean}} [opts]
  */
-export async function sendToNames(page, names, message, { debug = false, dryRun = false } = {}) {
+export async function sendToNames(
+  page,
+  names,
+  message,
+  { debug = false, dryRun = false, skipLost = false, onEvent = () => {} } = {},
+) {
   const all = await collectConversations(page, { debug });
   const want = names.map((n) => n.trim().toLowerCase()).filter(Boolean);
   const sent = [];
   const failed = [];
   const notFound = [];
+  const skippedLost = [];
 
   for (const n of want) {
     const match =
@@ -258,12 +264,17 @@ export async function sendToNames(page, names, message, { debug = false, dryRun 
       all.find((c) => c.name.trim().toLowerCase().includes(n));
     if (!match) {
       notFound.push(n);
-      console.error(`   • "${n}" → NOT FOUND in your chat list`);
+      onEvent({ kind: 'not-found', name: n });
+      continue;
+    }
+    if (skipLost && match.hasStreak && match.status === 'lost') {
+      skippedLost.push(match.name);
+      onEvent({ kind: 'skip-lost', name: match.name });
       continue;
     }
     if (dryRun) {
-      console.log(`   • ${match.name} → would send "${message}"`);
       sent.push(match.name);
+      onEvent({ kind: 'would-send', name: match.name });
       continue;
     }
     try {
@@ -272,16 +283,16 @@ export async function sendToNames(page, names, message, { debug = false, dryRun 
       await row.click();
       await sendInOpenThread(page, message, { debug, label: match.name });
       sent.push(match.name);
-      console.log(`   • ${match.name} → sent "${message}"`);
+      onEvent({ kind: 'sent', name: match.name });
     } catch (err) {
       failed.push({ label: match.name, error: err.message });
-      console.error(`   • ${match.name} → FAILED: ${err.message}`);
+      onEvent({ kind: 'failed', name: match.name, error: err.message });
     }
     await page.waitForTimeout(
       settings.perTargetDelayMs + Math.floor(Math.random() * settings.jitterMs),
     );
   }
-  return { sent, failed, notFound };
+  return { sent, failed, notFound, skippedLost };
 }
 
 /**
