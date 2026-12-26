@@ -15,6 +15,7 @@
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { STATE_PATH, settings } from './config.js';
+import { trimStateFile } from './stateTrim.js';
 
 const SELECTORS = {
   // The composer textbox inside an open conversation.
@@ -80,8 +81,14 @@ export async function openSession({ debug = false } = {}) {
     page,
     context,
     async refreshState() {
-      // Persist any rotated cookies/tokens so the session lives longer.
+      // Persist any rotated cookies/tokens so the session lives longer, then
+      // trim the bulky caches back out so the file never re-bloats past 64KB.
       await context.storageState({ path: STATE_PATH });
+      try {
+        trimStateFile(STATE_PATH);
+      } catch {
+        /* non-fatal: keep the untrimmed state rather than lose the session */
+      }
     },
     async close() {
       await context.close().catch(() => {});
