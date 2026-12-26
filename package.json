@@ -10,6 +10,7 @@
     "login": "node scripts/login.js",
     "send": "node src/sendStreaks.js",
     "send:debug": "node src/sendStreaks.js --debug",
+    "names": "node src/sendStreaks.js --names",
     "detect": "node src/sendStreaks.js --dry-run",
     "detect:debug": "node src/sendStreaks.js --dry-run --debug",
     "dry": "node src/sendStreaks.js --dry-run",

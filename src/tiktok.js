@@ -163,14 +163,19 @@ function cssEscape(v) {
 }
 
 /**
- * Scroll the virtualized DM list and collect every conversation whose preview
- * mentions a streak. De-duped by stable conversation id. Sends nothing.
+ * Scroll the virtualized DM list and collect EVERY conversation (de-duped by
+ * stable conversation id). Sends nothing.
+ *
+ * The list is react-virtuoso: only visible rows exist in the DOM, so we scroll
+ * the real scroll container (JS scrollTop — a fake mouse wheel does NOT move it
+ * in headless Chromium) and re-read until we hit the bottom and the id set
+ * stops growing.
  *
  * @param {import('playwright').Page} page
  * @param {{debug?: boolean}} [opts]
- * @returns {Promise<{convId:string,name:string,status:string}[]>}
+ * @returns {Promise<{convId:string,name:string,text:string,status:string,hasStreak:boolean}[]>}
  */
-export async function collectStreaks(page, { debug = false } = {}) {
+export async function collectConversations(page, { debug = false } = {}) {
   await gotoInbox(page);
   const list = page.locator(SELECTORS.dmList);
   if ((await list.count().catch(() => 0)) === 0) {
@@ -186,10 +191,6 @@ export async function collectStreaks(page, { debug = false } = {}) {
   const seen = new Set();
   let stablePasses = 0;
 
-  // The list is react-virtuoso: only visible rows exist in the DOM, so we scroll
-  // the real scroll container (JS scrollTop — a fake mouse wheel does NOT move it
-  // in headless Chromium, which is why the cloud run missed the lower rows) and
-  // re-read until we hit the bottom and the id set stops growing.
   for (let pass = 0; pass < 80 && stablePasses < 2; pass++) {
     const rows = await page
       .$$eval(SELECTORS.conversationItem, (els) =>
@@ -208,12 +209,15 @@ export async function collectStreaks(page, { debug = false } = {}) {
 
     const before = seen.size;
     for (const r of rows) {
-      if (r.convId) seen.add(r.convId);
-      if (r.convId && !byId.has(r.convId) && STREAK_RE.test(r.text)) {
+      if (!r.convId) continue;
+      seen.add(r.convId);
+      if (!byId.has(r.convId)) {
         byId.set(r.convId, {
           convId: r.convId,
           name: r.name || rowLabel(r.text, r.convId),
+          text: r.text,
           status: streakState(r.text),
+          hasStreak: STREAK_RE.test(r.text),
         });
       }
     }
@@ -226,10 +230,58 @@ export async function collectStreaks(page, { debug = false } = {}) {
   return [...byId.values()];
 }
 
-/** Display-name list for dry runs: "name — status". */
-export async function detectStreaks(page, opts) {
-  const rows = await collectStreaks(page, opts);
-  return rows.map((r) => `${r.name} — ${r.status}`);
+/** Only the conversations whose list preview currently shows streak text. */
+export async function collectStreaks(page, opts) {
+  return (await collectConversations(page, opts)).filter((c) => c.hasStreak);
+}
+
+/**
+ * Send `message` to each conversation whose display name matches one of `names`
+ * (case-insensitive; exact match preferred, else contains). Reliable because we
+ * match the exact text shown in your chat list — no username/deep-link guessing.
+ *
+ * @param {import('playwright').Page} page
+ * @param {string[]} names
+ * @param {string} message
+ * @param {{debug?: boolean, dryRun?: boolean}} [opts]
+ */
+export async function sendToNames(page, names, message, { debug = false, dryRun = false } = {}) {
+  const all = await collectConversations(page, { debug });
+  const want = names.map((n) => n.trim().toLowerCase()).filter(Boolean);
+  const sent = [];
+  const failed = [];
+  const notFound = [];
+
+  for (const n of want) {
+    const match =
+      all.find((c) => c.name.trim().toLowerCase() === n) ||
+      all.find((c) => c.name.trim().toLowerCase().includes(n));
+    if (!match) {
+      notFound.push(n);
+      console.error(`   • "${n}" → NOT FOUND in your chat list`);
+      continue;
+    }
+    if (dryRun) {
+      console.log(`   • ${match.name} → would send "${message}"`);
+      sent.push(match.name);
+      continue;
+    }
+    try {
+      const row = await scrollRowIntoView(page, match.convId);
+      if (!row) throw new SelectorError('row not found while scrolling the list');
+      await row.click();
+      await sendInOpenThread(page, message, { debug, label: match.name });
+      sent.push(match.name);
+      console.log(`   • ${match.name} → sent "${message}"`);
+    } catch (err) {
+      failed.push({ label: match.name, error: err.message });
+      console.error(`   • ${match.name} → FAILED: ${err.message}`);
+    }
+    await page.waitForTimeout(
+      settings.perTargetDelayMs + Math.floor(Math.random() * settings.jitterMs),
+    );
+  }
+  return { sent, failed, notFound };
 }
 
 /**
