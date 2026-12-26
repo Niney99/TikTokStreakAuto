@@ -180,15 +180,17 @@ export async function collectStreaks(page, { debug = false } = {}) {
         'then update SELECTORS.dmList / conversationItem in src/tiktok.js.',
     );
   }
-  await list.hover().catch(() => {});
+  await scrollListToTop(page);
 
   const byId = new Map();
   const seen = new Set();
   let stablePasses = 0;
 
-  // The list is react-virtuoso: only visible rows exist in the DOM, so we wheel
-  // down and re-read until the set of seen ids stops growing.
-  for (let pass = 0; pass < 60 && stablePasses < 4; pass++) {
+  // The list is react-virtuoso: only visible rows exist in the DOM, so we scroll
+  // the real scroll container (JS scrollTop — a fake mouse wheel does NOT move it
+  // in headless Chromium, which is why the cloud run missed the lower rows) and
+  // re-read until we hit the bottom and the id set stops growing.
+  for (let pass = 0; pass < 80 && stablePasses < 2; pass++) {
     const rows = await page
       .$$eval(SELECTORS.conversationItem, (els) =>
         els.map((el) => ({
@@ -215,9 +217,8 @@ export async function collectStreaks(page, { debug = false } = {}) {
         });
       }
     }
-    stablePasses = seen.size === before ? stablePasses + 1 : 0;
-
-    await page.mouse.wheel(0, 1200);
+    const { atBottom } = await scrollListStep(page);
+    stablePasses = seen.size === before && atBottom ? stablePasses + 1 : 0;
     await page.waitForTimeout(350);
   }
 
@@ -283,20 +284,73 @@ export async function sendToAllStreaks(
 /** Scroll the virtual list from the top until the row with convId is mounted. */
 async function scrollRowIntoView(page, convId) {
   const sel = `[data-conv-id="${cssEscape(convId)}"], [data-conversation-id="${cssEscape(convId)}"]`;
-  const list = page.locator(SELECTORS.dmList);
-  await list.hover().catch(() => {});
-  await page.mouse.wheel(0, -100000); // jump to top for a deterministic downward scan
-  await page.waitForTimeout(300);
-  for (let pass = 0; pass < 80; pass++) {
+  await scrollListToTop(page);
+  for (let pass = 0; pass < 100; pass++) {
     const row = page.locator(sel).first();
     if ((await row.count().catch(() => 0)) > 0) {
       await row.scrollIntoViewIfNeeded().catch(() => {});
       return row;
     }
-    await page.mouse.wheel(0, 1000);
+    const { atBottom } = await scrollListStep(page);
     await page.waitForTimeout(250);
+    if (atBottom) {
+      // one last check after the final mount
+      const row2 = page.locator(sel).first();
+      if ((await row2.count().catch(() => 0)) > 0) {
+        await row2.scrollIntoViewIfNeeded().catch(() => {});
+        return row2;
+      }
+      return null;
+    }
   }
   return null;
+}
+
+/** Reset the DM list's internal scroll container to the top. */
+async function scrollListToTop(page) {
+  await page
+    .evaluate((listSel) => {
+      const el = findScrollable(listSel);
+      if (el) el.scrollTop = 0;
+
+      function findScrollable(sel) {
+        const list = document.querySelector(sel);
+        if (!list) return null;
+        const nodes = [list, ...list.querySelectorAll('*')];
+        return (
+          nodes.find((n) => {
+            const s = getComputedStyle(n);
+            return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 4;
+          }) || list
+        );
+      }
+    }, SELECTORS.dmList)
+    .catch(() => {});
+  await page.waitForTimeout(300);
+}
+
+/** Scroll the DM list down one viewport. Returns whether the bottom was reached. */
+async function scrollListStep(page) {
+  return (
+    (await page
+      .evaluate((listSel) => {
+        const list = document.querySelector(listSel);
+        if (!list) return { atBottom: true };
+        const nodes = [list, ...list.querySelectorAll('*')];
+        const el =
+          nodes.find((n) => {
+            const s = getComputedStyle(n);
+            return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight + 4;
+          }) || list;
+        const before = el.scrollTop;
+        el.scrollTop = Math.min(el.scrollTop + Math.max(200, el.clientHeight * 0.8), el.scrollHeight);
+        // atBottom when we couldn't advance (clamped) and we're within a row of the end
+        const stuck = el.scrollTop <= before + 1;
+        const nearEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+        return { atBottom: stuck || nearEnd };
+      }, SELECTORS.dmList)
+      .catch(() => ({ atBottom: true }))) || { atBottom: true }
+  );
 }
 
 /** Type + send into whatever thread is currently open in the side pane. */
