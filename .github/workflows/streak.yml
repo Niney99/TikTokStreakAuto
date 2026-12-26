@@ -22,6 +22,8 @@ jobs:
   send:
     runs-on: ubuntu-latest
     timeout-minutes: 300 # allows the longest in-window wait (~4h) plus the run
+    permissions:
+      contents: write # lets the keepalive step push an empty commit
     env:
       TZ: Asia/Jerusalem
       WINDOW_TZ: Asia/Jerusalem
@@ -71,3 +73,19 @@ jobs:
           path: auth/debug-*
           if-no-files-found: ignore
           retention-days: 5
+
+      # GitHub disables scheduled workflows on a public repo after 60 days with no
+      # commits. A tiny weekly empty commit keeps the repo "active" so the daily
+      # schedule never dies — even if you're away for months. Runs even if the
+      # send step failed, and only on Mondays to stay quiet. [skip ci] = no re-run.
+      - name: Weekly keepalive commit
+        if: always() && github.event_name == 'schedule'
+        run: |
+          if [ "$(date -u +%u)" = "1" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "chore: keepalive [skip ci]"
+            git push
+          else
+            echo "not Monday (day $(date -u +%u)) — keepalive skipped"
+          fi
